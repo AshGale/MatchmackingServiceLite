@@ -60,9 +60,7 @@ const defaultGameConfig = {
     minPlayers: 2,
     maxPlayers: 30,
     matchTimeout: 30000,
-    sessionTimeout: 300000, // 5 minutes
-    reconnectGracePeriod: 60000, // 1 minute
-    maxQueueTime: 600000 // 10 minutes
+    sessionTimeout: 300000 // 5 minutes
 };
 
 const gameConfigs = new Map([
@@ -377,45 +375,29 @@ function broadcastQueueStatus(queueName) {
 }
 
 function endSession(sessionId, reason = 'completed') {
-    try {
-        const session = sessions.get(sessionId);
-        if (!session) {
-            log('WARN', 'Attempted to end non-existent session', { sessionId });
-            return false;
+    const session = sessions.get(sessionId);
+    if (!session || session.status === 'completed' || session.status === 'failed' || session.status === 'ended') return;
+
+    session.status = reason === 'timeout' ? 'failed' : 'completed';
+    session.endedAt = Date.now();
+    log('INFO', `Session ended`, { sessionId, reason });
+
+    // Notify players (if needed)
+    session.players.forEach(player => {
+        const socket = playerSockets.get(player.id);
+        if (socket) {
+            socket.emit('session_ended', { sessionId, reason });
         }
-        
-        session.status = reason === 'completed' ? 'completed' : 'failed';
-        session.endedAt = Date.now();
-        
-        if (reason === 'completed') {
-            metrics.sessionsCompleted++;
-        }
-        
-        // Clean up players
-        session.players.forEach(({ id }) => {
-            const player = players.get(id);
-            if (player) {
-                player.sessionId = null;
-                player.status = 'searching';
-            }
-        });
-        
-        // Notify session room
-        io.to(`session_${sessionId}`).emit('session_ended', { reason, sessionId });
-        
-        log('INFO', 'Session ended', { sessionId, reason, duration: session.endedAt - session.createdAt });
-        
-        // Cleanup after delay
+    });
+
+    // Remove session immediately if it's a timeout
+    if (reason === 'timeout') {
+        sessions.delete(sessionId);
+    } else {
+        // Otherwise, schedule cleanup after 1 minute
         setTimeout(() => {
             sessions.delete(sessionId);
-            log('DEBUG', 'Session cleaned up from memory', { sessionId });
         }, 60000);
-        
-        return true;
-        
-    } catch (error) {
-        log('ERROR', 'Failed to end session', { error: error.message, sessionId, reason });
-        return false;
     }
 }
 
